@@ -1,182 +1,808 @@
-# Team Bihongo — DeTerrA 2027 Ground Control Station
+# BIHONGO — DeTerrA 2027 Ground Control Station
 
-**UI edition:** V13 · V11-inspired React interface
-**Team:** Team Bihongo · RUET CanSat Team
-**Mission:** DeTerrA — CanSat World Course-Contest 2027
+**Team:** Team Bihongo — RUET CanSat Team  
+**Mission:** DeTerrA — CanSat World Course-Contest 2027  
+**Frontend:** React + TypeScript  
+**Backend:** Python + FastAPI  
+**Communication:** WebSocket  
 **Operating principle:** Passive telemetry reception (RX-only)
 
-This package combines Siyam's V11 ground-station layout with the FastAPI/React architecture used by the team's GitHub project. The UI is no longer a single standalone HTML file: it is a React application that receives mission data from the Python backend over a WebSocket.
+---
 
-## 1. What is included
+## 1. Project Overview
 
-- **V11-style frontend:** compact flight-deck header, mission phase strip, camera panel, telemetry readouts, offline rover-track plot, latest-packet table, telemetry charts, event list, and a section-based side menu.
-- **Python backend:** FastAPI server, telemetry parsing, mission-state calculations, serial/UDP/TCP receivers, simulator, replay, and session storage.
-- **Live communication:** the browser connects to `/ws/telemetry`; telemetry frames are pushed to the interface as they are received.
-- **Automatic logging:** accepted frames are saved on the computer running the backend as CSV and JSONL files under `data/sessions/`. When a run is stopped, the simulator reaches mission completion, or the backend shuts down normally, a formatted Excel workbook (`telemetry.xlsx`) is generated automatically in the same session folder. The workbook uses compact wrapped headings with the short variable key in brackets, centered values, and a profile/recording-time block above the telemetry table. When the Broadcast Studio is open during an active telemetry session, its selected video feed is automatically saved as WebM in that session folder.
-- **Excel workbook:** the workbook has separate `Telemetry` and `Info` sheets, full descriptive column names with field keys in brackets, vertically rotated telemetry headings, centered values, readable merged profile/timing cells, and no frozen profile rows. Reception timestamps are real Excel date-time values. CSV remains available as a lightweight interchange format; a raw packet log can also be exported as TXT.
-- **Exports and replay:** current/saved session Excel, CSV, raw packet log, video, RAM Phase B Markdown and JSON exports, saved-session list, and replay controls.
-- **Hardware examples:** ESP32/LoRa onboard transmitter and passive ground receiver sketches in `firmware_examples/`.
-- **Design references:** the original `V7.html` and `V11.html` supplied for this integration are kept in `design_reference/`.
+BIHONGO is a desktop-operated CanSat Ground Control Station application that runs locally on a Windows computer.
 
-## 2. Windows first-time setup
+It combines a React-based ground-station interface with a Python backend. The frontend displays telemetry, mission information, charts, GPS tracking, camera feeds, and session records. The backend receives and processes telemetry from hardware or the built-in simulator.
 
-Install these once:
+### Main Features
 
-1. **Python 3.10 or newer** and make sure Python is available in Command Prompt (`python --version`).
-2. **Node.js 18 or newer** (npm is included; check with `node --version` and `npm --version`).
-3. **Git for Windows** only if you will submit changes to GitHub.
+- Live CanSat telemetry monitoring.
+- Serial, UDP, and TCP telemetry connections.
+- Mission status and flight-phase monitoring.
+- Acceleration, GPS, altitude, pressure, temperature, and battery monitoring.
+- Live telemetry graphs and packet inspection.
+- Camera feed display and video recording.
+- Automatic CSV, JSONL, and Excel session logging.
+- Previous-session browsing, exporting, and replay.
+- Simulator-based testing without physical hardware.
 
-Then extract this folder and double-click:
+**Important:** The application is designed for passive telemetry reception. The ground station does not transmit RF commands to the CanSat.
+
+---
+
+## 2. Project Structure
+
+After extracting the project ZIP, the folder structure will look like this:
+
+```text
+BIHONGO_GCS/
+│
+├── backend/
+│   ├── ingest.py
+│   ├── main.py
+│   ├── mission_engine.py
+│   ├── models.py
+│   ├── parser.py
+│   ├── requirements.txt
+│   └── storage.py
+│
+├── frontend/
+│   ├── public/
+│   ├── src/
+│   ├── index.html
+│   ├── package.json
+│   ├── package-lock.json
+│   └── vite.config.ts
+│
+├── firmware_examples/
+│   ├── bihongo_telemetry_tx_example.ino
+│   ├── cansat_onboard_tx/
+│   ├── ground_station_rx/
+│   └── test_udp_hardware_feed.py
+│
+├── design_reference/
+│
+├── data/
+│   └── sessions/
+│
+├── .gitignore
+├── CHANGELOG.md
+├── GITHUB_SUBMISSION.md
+├── README.md
+├── INTERFACE_GUIDE.md
+├── launch_gcs.bat
+└── start_gcs.ps1
+```
+
+The `.venv` and `frontend/node_modules` folders are generated automatically during setup. You do not need to download or create them manually.
+
+---
+
+## 3. System Requirements
+
+Install the following software before starting the application.
+
+| Software | Requirement | Purpose |
+|---|---|---|
+| Windows | Windows 10 or 11 | Operating system |
+| Python | 3.10 or newer | Backend |
+| Node.js | 18 or newer | Frontend |
+| npm | Included with Node.js | Frontend dependencies |
+| Git | Recommended | GitHub submission |
+
+### Verify the installations
+
+Open Command Prompt and run:
+
+```cmd
+python --version
+node --version
+npm --version
+git --version
+```
+
+Python, Node.js, and npm are required to run the application. Git is only required if you want to upload changes to GitHub.
+
+---
+
+## 4. First-Time Installation
+
+### Step 1 — Download and extract
+
+Download the project ZIP and extract it using Windows File Explorer.
+
+For example:
+
+```text
+C:\BIHONGO_GCS\
+```
+
+Open the extracted folder.
+
+Make sure you can see:
+
+```text
+launch_gcs.bat
+backend
+frontend
+data
+firmware_examples
+```
+
+**Important:** Do not run the launcher from inside the compressed ZIP file. Extract the ZIP first.
+
+### Step 2 — Start the application
+
+Double-click:
 
 ```text
 launch_gcs.bat
 ```
 
-The launcher creates a local Python virtual environment, installs backend dependencies, installs frontend packages if needed, builds the React UI, starts the local server, and opens:
+Alternatively, open Command Prompt inside the project folder and execute:
+
+```cmd
+launch_gcs.bat
+```
+
+### Step 3 — Automatic setup
+
+On the first launch, the launcher automatically:
+
+1. Checks whether Python is installed.
+2. Checks whether Node.js and npm are installed.
+3. Creates the Python virtual environment (`.venv`).
+4. Installs the Python backend dependencies.
+5. Installs frontend dependencies using npm.
+6. Builds the React frontend.
+7. Starts the Python FastAPI backend.
+8. Opens the Ground Control Station in your default browser.
+
+The first launch requires an internet connection because Python and npm dependencies must be downloaded.
+
+Wait for the setup and build process to finish.
+
+### Step 4 — Open the dashboard
+
+The application runs at:
 
 ```text
 http://127.0.0.1:8080
 ```
 
-The first setup needs an internet connection to download Python and npm packages. After installation, the simulator and normal local dashboard run on the same computer. No cloud service is required.
+Keep the Command Prompt window open while using the application. Closing it stops the backend server.
 
-### Manual start (optional)
+**For subsequent launches:** Simply double-click `launch_gcs.bat` again. The existing virtual environment and installed frontend packages will be reused.
 
-From the project root:
+---
 
-```bat
+## 5. Manual Installation (Alternative)
+
+If you prefer to run each setup command manually, open Command Prompt inside the project folder.
+
+Create the Python environment:
+
+```cmd
 python -m venv .venv
-.venv\Scripts\activate
-python -m pip install -r backend\requirements.txt
+```
+
+Install backend dependencies:
+
+```cmd
+.venv\Scripts\python.exe -m pip install --upgrade pip
+.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+```
+
+Install frontend dependencies:
+
+```cmd
 cd frontend
 npm install
-npm run build
-cd ..
-python backend\main.py
 ```
 
-Open `http://127.0.0.1:8080` in Chrome or Edge.
+Build the frontend:
 
-## 3. How the software is connected
+```cmd
+npm run build
+```
+
+Return to the project root:
+
+```cmd
+cd ..
+```
+
+Start the backend:
+
+```cmd
+.venv\Scripts\python.exe backend\main.py
+```
+
+Open your browser and visit:
 
 ```text
-CanSat sensors
-   ↓
-Onboard ESP32 + LoRa transmitter
-   ↓  radio telemetry (one-way)
-Ground ESP32 + LoRa receiver
-   ↓  USB serial / UDP / TCP
-Python FastAPI backend
-   ├─ parses incoming packets
-   ├─ calculates mission and rover metrics
-   ├─ logs CSV + JSONL sessions
-   └─ broadcasts new frames over WebSocket
-          ↓
-React V11 dashboard in the browser
+http://127.0.0.1:8080
 ```
 
-**Frontend:** `frontend/src/` contains the React UI, theme, API client, and telemetry types. It displays data and sends configuration/receiver requests to the backend.
+---
 
-**Backend:** `backend/` receives packets, validates and normalizes them, calculates derived values (such as barometric altitude and distance to the ground-station marker), updates the mission summary, and writes session files.
+## 6. System Architecture
 
-**WebSocket:** `/ws/telemetry` sends an initial snapshot and then live frame/summary updates. The frontend reconnects automatically if the connection drops.
+```text
+       CanSat Sensors
+             |
+             v
+   Onboard ESP32 + LoRa
+       Transmitter
+             |
+             | Wireless Telemetry
+             v
+    Ground ESP32 + LoRa
+        Receiver
+             |
+             | USB Serial / UDP / TCP
+             v
+       Python Backend
+          FastAPI
+             |
+      +------+------+
+      |             |
+      v             v
+ Telemetry       Session
+ Processing      Storage
+      |             |
+      v             v
+ Mission        CSV / JSONL
+ Calculations    / Excel
+      |
+      v
+   WebSocket
+      |
+      v
+ React Ground Control Station
+      |
+      v
+ Browser Dashboard
+```
 
-**Hardware:** the ESP32 receiver sends serial text lines to the backend. The receiver firmware does not send RF commands to the CanSat.
+### Frontend
 
-## 4. Main UI areas
+The frontend is located in:
 
-| V11 UI area | What it does |
-|---|---|
-| Header + phase strip | Shows backend/source status and current mission phase; offers simulator/stop, theme, and menu controls. |
-| Camera / flight view | Shows a configured MJPEG or video URL. The Broadcast Studio can also open in a separate window for local camera capture, HUD, and WebM recording. |
-| Mission readouts | Shows mission time, range to marker, XYZ acceleration, GPS, pressure, temperature, and altitude. |
-| Rover track | Plots received GPS fixes relative to the configured ground-station marker. It is an offline local plot, not a map-tile service. |
-| Latest 20 packets | Shows the newest received telemetry frames. |
-| Graphs | Plots altitude, acceleration magnitude, pressure, temperature, and distance to marker. |
-| Mission menu | Shows pre-flight data checks, mission events, success criteria, egg verdict, structural inspection, and rover scorecard. |
-| Telemetry menu | Contains nested Graphs, All packets (last 50 / last 200 / all), Download (Excel / CSV / Raw log), packet-format and unit options, and packet/link statistics. |
-| Connection menu | Connects a serial receiver, UDP receiver, or TCP source. |
-| Launch signal and marker | Configures ground-station latitude/longitude, altitude, arrival radius, drop window, impact thresholds, and barometer tare. |
-| RF configuration | Stores ground-station RF settings. Saving these values does **not** remotely reconfigure the CanSat radio. |
-| Saving | Shows the local `data/sessions/` save location and explains the automatic CSV/JSONL/Excel/video storage behaviour. |
-| Previous Files | Lists saved sessions, downloads Excel/CSV/raw-log/video/RAM exports, and replays stored telemetry. |
-| Simulator | Runs nominal, hard-landing, rough-terrain, and RF-interference telemetry scenarios through the same backend pipeline. |
+```text
+frontend/src/
+```
 
-## 5. Connect the real ground receiver
+It is responsible for:
 
-1. Flash `firmware_examples/ground_station_rx/ground_station_rx.ino` to the ground ESP32 + LoRa receiver.
-2. Confirm its LoRa frequency, spreading factor, bandwidth, coding rate, and sync word match the onboard transmitter.
-3. Connect the receiver ESP32 to the laptop by USB.
-4. Open the GCS menu → **Connection** → select **SERIAL**.
-5. Refresh the COM-port list, select the ESP32 port, choose the baud rate used by the receiver firmware (115200 by default), and click **CONNECT RECEIVER**.
-6. Confirm the status changes and new packets appear in the dashboard.
+- Displaying telemetry.
+- Rendering charts and mission readouts.
+- Showing GPS tracking information.
+- Managing the user interface.
+- Requesting receiver and simulator operations from the backend.
 
-The included ground receiver sketch prints telemetry to USB serial. It is intended to be receive-only over RF. Review the sketch and verify that its radio configuration matches your actual modules before flashing.
+### Backend
 
-### Supported default Team Bihongo CSV shape
+The backend is located in:
 
-The backend recognizes the following team CSV field order in automatic mode:
+```text
+backend/
+```
+
+It is responsible for:
+
+- Receiving telemetry packets.
+- Parsing and validating packet data.
+- Calculating mission and rover metrics.
+- Managing telemetry sessions.
+- Saving CSV, JSONL, and Excel files.
+- Broadcasting updates to the frontend.
+
+### WebSocket
+
+The frontend receives live updates through:
+
+```text
+/ws/telemetry
+```
+
+The backend sends an initial telemetry snapshot and subsequently broadcasts updates.
+
+---
+
+## 7. Testing Without Hardware
+
+You can test the application without connecting an ESP32 or LoRa module.
+
+### Step 1
+
+Start the application using:
+
+```text
+launch_gcs.bat
+```
+
+### Step 2
+
+Open the dashboard.
+
+### Step 3
+
+Click **START SIM** in the top bar or open the Simulator section from the menu.
+
+### Step 4
+
+Select a simulation scenario.
+
+Available scenarios include:
+
+- `nominal`
+- `hard-landing`
+- `rough-terrain`
+- `rf-interference`
+
+Use `nominal` for your first test.
+
+### Step 5
+
+Observe the dashboard.
+
+Check:
+
+- Mission phase.
+- Mission timer.
+- Acceleration readouts.
+- GPS coordinates.
+- Altitude and pressure.
+- Temperature.
+- Telemetry charts.
+- Rover track.
+- Latest packet table.
+- Mission events.
+
+### Step 6
+
+Open:
+
+```text
+Menu → Previous Files
+```
+
+Check whether the simulated session has been saved.
+
+**Note:** Simulator values are generated test data, not actual flight measurements.
+
+---
+
+## 8. Connecting Real CanSat Hardware
+
+### Hardware preparation
+
+The included examples are located in:
+
+```text
+firmware_examples/
+```
+
+The ground receiver example is:
+
+```text
+firmware_examples/ground_station_rx/ground_station_rx.ino
+```
+
+The onboard transmitter example is:
+
+```text
+firmware_examples/cansat_onboard_tx/cansat_onboard_tx.ino
+```
+
+### Receiver setup
+
+1. Open the ground receiver sketch in Arduino IDE.
+2. Select the correct ESP32 board and COM port.
+3. Configure the LoRa frequency and radio parameters to match the onboard transmitter.
+4. Upload the receiver firmware.
+5. Connect the ground ESP32 to your computer using USB.
+6. Start BIHONGO.
+
+### Connect from the dashboard
+
+1. Open the menu.
+2. Select **Connection**.
+3. Choose **SERIAL**.
+4. Refresh the available COM ports.
+5. Select the correct ESP32 COM port.
+6. Select the receiver's baud rate (115200 by default in the example).
+7. Click **CONNECT RECEIVER**.
+
+If the connection is successful, incoming telemetry packets should appear on the dashboard.
+
+### Other supported connections
+
+The backend also supports:
+
+- UDP
+- TCP
+
+The corresponding connection settings are available through the Connection menu.
+
+### Default Team Bihongo CSV packet format
+
+The automatic parser recognizes this field order:
 
 ```text
 TEAM_ID,MISSION_TIME,PACKET_ID,AX,AY,AZ,LAT,LON,GPS_ALT,SATS,PRESSURE,TEMP,BATTERY,RSSI,SNR,STATE,HDOP,HEADING,SPEED
 ```
 
-Example shape (the values below are illustrative, not live hardware data):
+Example:
 
 ```text
 BIHONGO,00:12.4,42,0.02,-0.01,1.01,19.3328000,-99.1865000,2285.2,9,773.20,24.5,8.12,-68,9.5,ASCENT,1.1,225.0,0.42
 ```
 
-Use **Menu → Telemetry** to select a different packet mode if your firmware sends JSON, key/value, or custom CSV columns. The field names/order must match the real firmware output.
+The example values are illustrative. Your actual transmitter must send data in the expected format.
 
-## 6. Test before connecting hardware
+Other supported packet formats can be selected from the Telemetry menu. Check the real transmitter output before choosing a parser mode.
 
-1. Start the application.
-2. Click **START SIM** in the top bar, or open Menu → Simulator.
-3. Select a scenario. `nominal` is the usual first test; the other scenarios exercise different mission conditions.
-4. Watch the phase, readouts, charts, GPS track, and event list update.
-5. Open Menu → Previous Files to verify that a session was logged and can be exported/replayed.
+---
 
-The simulator is backend-generated. It passes through the same parser, mission engine, WebSocket and storage code used for hardware input. Simulated readings must not be reported as measured flight data.
+## 9. Telemetry Menu and Data Export
 
-## 7. Files and data
+The Telemetry menu provides access to:
 
-- `backend/` — Python API, telemetry parser, mission engine, ingestion, and storage.
-- `frontend/src/` — V11 React interface and client-side integration.
-- `frontend/public/` — Team Bihongo logo/emblem.
-- `firmware_examples/` — ESP32/LoRa examples and a UDP test emitter.
-- `data/sessions/` — runtime telemetry and video sessions (kept local and ignored by Git).
-- `design_reference/` — original V7 and V11 HTML snapshots for comparison.
-- `launch_gcs.bat` — Windows launcher.
+- Graphs.
+- All packets.
+- Last 50 packets.
+- Last 200 packets.
+- All available packets.
+- Excel export.
+- CSV export.
+- Raw packet log export.
+- Packet-format and unit options.
+- Packet and communication statistics.
 
-## 8. Important boundaries / not yet hardware-verified
+### Excel export
 
-- This package can be tested with the backend simulator without hardware.
-- Real operation still requires the correct ESP32/LoRa hardware, wiring, radio settings, firmware, COM port, and packet format. No physical flight test has been performed as part of this software packaging work.
-- The receiver path is designed as passive RX. The UI's **Force launch phase** action is a ground-station display/analysis override only; it is not an RF command to arm or launch the CanSat.
-- The camera panel can display a configured stream URL. Open the Broadcast Studio during an active telemetry session to automatically save the selected camera feed (or, for simulator runs, the simulated studio feed) as `video.webm` inside that session folder. The studio must remain open while recording; video capture depends on browser support and, for network streams, CORS permission from the camera server. The simulator does not create real onboard camera footage.
-- The app binds to `127.0.0.1` by default. It is intended for local ground-station use, not public internet exposure.
-- The old V11 HTML used a browser-side access-code check. This integrated build does not treat that as real authentication; the local server is restricted to loopback instead. Do not put real passwords, API keys, Wi-Fi passwords, or personal credentials into Git.
+The Excel workbook contains two worksheets:
 
-## 9. GitHub submission
+**Telemetry**
 
-This package is prepared for the repository and branch:
+- Session information.
+- Recording profile and timing.
+- Full descriptive telemetry column headings.
+- Short field names in brackets.
+- Vertically rotated headings.
+- Centered telemetry values.
+- Automatically adjusted column sizing.
+
+**Info**
+
+- Session information.
+- Recording configuration.
+- Parser profile information.
+- Packet reception information.
+
+The workbook is named:
 
 ```text
-Repository: https://github.com/Anirban2006-official/TeleOrbit_FULLSYS
-Branch:     Siyam_UI
+telemetry.xlsx
 ```
 
-Follow `GITHUB_SUBMISSION.md` to copy the package into a clean clone of `Siyam_UI`, commit it, push that branch, and open a Pull Request. Do not push directly to `main` unless your guide/team lead asks you to.
+### Automatic Excel generation
 
+The backend generates the Excel workbook when:
 
-## 10. Local session data versus GitHub
+- The simulator finishes its mission naturally.
+- The operator presses **STOP SOURCE**.
+- The mission is reset.
+- The backend shuts down normally.
 
-Each downloaded or cloned copy of this application saves sessions on the computer running it, under that copy's `data/sessions/` directory. The folder is next to `launch_gcs.bat` and contains each run's telemetry CSV/JSONL, metadata, and (when recorded) `video.webm`. The `.gitignore` deliberately excludes runtime session files, so pushing the code to GitHub does not upload a user's telemetry or video.
+The Excel file is saved in the corresponding session directory.
 
-GitHub is used here to distribute and version the application, not as a shared live database. To let all team members browse one another's runs from different computers, the application would need a separately hosted shared backend with a database and video-file storage, plus user authentication and upload permissions. Do not place access tokens or private CanSat logs in a public repository.
+CSV and JSONL files are written continuously during the session.
 
-The automatic Broadcast Studio recording uses approximately 1.5 Mbit/s; actual file size varies with the video content, but plan for roughly 675 MB per hour of recording.
+---
 
-## V13 Excel finalization notes
-The telemetry workbook is created automatically after a simulator completes naturally, when an operator presses **STOP SOURCE** for a live receiver, after a mission reset, or during normal backend shutdown. It is saved as `data/sessions/<session-id>/telemetry.xlsx` beside the CSV, JSONL, and metadata files. The Telemetry sheet has an unfrozen profile/timing block, readable merged metadata cells, full rotated column headings with short keys in brackets, and centered values.
+## 10. Session Storage and Previous Files
+
+All runtime data is stored locally on the computer running the backend.
+
+The main directory is:
+
+```text
+data/sessions/
+```
+
+Each recording gets its own session folder:
+
+```text
+data/
+└── sessions/
+    ├── serial_COM3_20261208_120000/
+    │   ├── telemetry.csv
+    │   ├── telemetry.jsonl
+    │   ├── telemetry.xlsx
+    │   ├── metadata.json
+    │   └── video.webm
+    │
+    └── simulator_20261208_130000/
+        ├── telemetry.csv
+        ├── telemetry.jsonl
+        ├── telemetry.xlsx
+        └── metadata.json
+```
+
+The exact session folder name depends on the source and recording time. A video file is present when video recording has been performed.
+
+### Previous Files
+
+Open:
+
+```text
+Menu → Previous Files
+```
+
+From there, you can access saved sessions and use the available export and replay controls.
+
+### Video recording
+
+The Broadcast Studio can display a configured camera feed and record video as WebM.
+
+To record:
+
+1. Start an active telemetry session.
+2. Open the Broadcast Studio.
+3. Select the camera or video source.
+4. Start recording.
+5. Keep the studio open while recording.
+
+Video recording depends on browser support and camera-stream permissions. Network camera feeds may require CORS permission from the camera server.
+
+---
+
+## 11. Local Data and GitHub Storage
+
+Every computer running BIHONGO stores its own telemetry and video recordings locally.
+
+For example:
+
+```text
+C:\BIHONGO_GCS\data\sessions\
+```
+
+GitHub stores the application source code, not everyone's live telemetry recordings.
+
+The `.gitignore` file excludes runtime session data and generated dependencies from Git submission.
+
+Therefore:
+
+- Downloading the ZIP does not download other users' telemetry.
+- Pushing code to GitHub does not automatically upload local recordings.
+- Each computer has its own session history.
+- Shared session access requires a separately hosted backend, database, video storage, and user authentication.
+
+Do not upload private telemetry, credentials, API keys, or Wi-Fi passwords to a public repository.
+
+---
+
+## 12. GitHub Repository and Submission
+
+**Repository:**
+
+https://github.com/Anirban2006-official/TeleOrbit_FULLSYS
+
+**Target branch:**
+
+```text
+Siyam_UI
+```
+
+### Submitting the project to an existing repository
+
+Do not create a new Git repository inside the extracted project ZIP.
+
+First, clone the existing branch if you do not already have a working copy:
+
+```cmd
+git clone --branch Siyam_UI --single-branch https://github.com/Anirban2006-official/TeleOrbit_FULLSYS.git Bihongo_Siyam_UI
+```
+
+Open the cloned folder.
+
+Copy the contents of the extracted project folder into the cloned repository folder.
+
+Allow Windows to overwrite the existing files when prompted.
+
+**Important:** Do not copy a `.git` folder from another project. The ZIP does not need its own Git history.
+
+### Verify the branch
+
+Open CMD inside the repository folder:
+
+```cmd
+git branch --show-current
+```
+
+Expected:
+
+```text
+Siyam_UI
+```
+
+Check the project changes:
+
+```cmd
+git status
+```
+
+### Stage the changes
+
+```cmd
+git add .
+```
+
+Review what will be committed:
+
+```cmd
+git status
+git diff --cached --stat
+```
+
+Make sure `.venv`, `frontend/node_modules`, generated build files, private credentials, and runtime session recordings are not being added.
+
+### Commit the changes
+
+```cmd
+git commit -m "Update BIHONGO ground station UI and telemetry tools"
+```
+
+### Push to GitHub
+
+```cmd
+git push origin Siyam_UI
+```
+
+If GitHub asks for authentication, complete the browser or device authorization using the GitHub account that has permission to write to the repository.
+
+Never share your password or personal access token.
+
+### Verify the upload
+
+```cmd
+git status
+```
+
+Expected when everything is synchronized and clean:
+
+```text
+On branch Siyam_UI
+Your branch is up to date with 'origin/Siyam_UI'.
+
+nothing to commit, working tree clean
+```
+
+Open the branch:
+
+https://github.com/Anirban2006-official/TeleOrbit_FULLSYS/tree/Siyam_UI
+
+### Create a Pull Request
+
+After pushing:
+
+1. Open the GitHub repository.
+2. Select **Compare & pull request**, if offered.
+3. Set the base branch to `main`.
+4. Set the compare branch to `Siyam_UI`.
+5. Use the title:
+
+```text
+Update BIHONGO Ground Control Station
+```
+
+6. Describe the frontend integration, backend changes, telemetry tools, and automatic Excel export.
+7. Submit the Pull Request for review.
+
+Do not merge into `main` without the team's approval.
+
+---
+
+## 13. Troubleshooting
+
+### Python is not recognized
+
+Install Python 3.10 or newer and enable **Add Python to PATH** during installation.
+
+Close and reopen CMD, then check:
+
+```cmd
+python --version
+```
+
+### npm is not recognized
+
+Install Node.js 18 or newer.
+
+Close and reopen CMD, then check:
+
+```cmd
+node --version
+npm --version
+```
+
+### Frontend build fails
+
+Open CMD inside the project folder and run:
+
+```cmd
+cd frontend
+npm install
+npm run build
+```
+
+If the build succeeds, return to the root directory and run `launch_gcs.bat` again.
+
+### Backend dependency error
+
+Run:
+
+```cmd
+.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+```
+
+### Dashboard does not open
+
+Check that the backend is running and visit:
+
+```text
+http://127.0.0.1:8080
+```
+
+Keep the launcher CMD window open.
+
+### COM port is not visible
+
+- Check the USB cable.
+- Install the appropriate ESP32 USB-to-serial driver.
+- Check Windows Device Manager.
+- Refresh the COM-port list in the application.
+- Ensure another program is not using the same COM port.
+
+### Git push says Everything up-to-date
+
+This means there are no new local commits waiting to be pushed. Check:
+
+```cmd
+git status
+```
+
+If there are uncommitted changes, stage and commit them before pushing again.
+
+---
+
+## 14. Safety and Operational Limitations
+
+- Real hardware operation requires compatible ESP32 and LoRa modules.
+- Radio frequency and communication parameters must match the onboard transmitter.
+- Physical flight testing and hardware validation must be performed separately.
+- The simulator generates artificial telemetry and must not be confused with actual flight data.
+- Ground-station RF configuration values do not remotely reconfigure the CanSat.
+- The Force Launch Phase control is a display/analysis override, not an RF launch command.
+- The application binds to `127.0.0.1` by default and is intended for local use.
+- Do not expose the local backend directly to the public internet.
+
+---
+
+## 15. Project Documentation
+
+Additional documentation is available in the project directory:
+
+- `CHANGELOG.md` — project changes and improvements.
+- `GITHUB_SUBMISSION.md` — GitHub submission instructions.
+- `INTERFACE_GUIDE.md` — interface structure and usage guide.
+
+---
+
+**Team Bihongo — RUET CanSat Team**  
+**BIHONGO Ground Control Station**  
+**DeTerrA 2027**
