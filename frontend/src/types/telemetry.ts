@@ -192,6 +192,9 @@ export interface SavedSessionInfo {
   session_id: string;
   has_csv: boolean;
   has_jsonl: boolean;
+  has_xlsx?: boolean;
+  has_video?: boolean;
+  video_size_kb?: number;
   size_kb: number;
   created_at: number;
   source_type?: string;

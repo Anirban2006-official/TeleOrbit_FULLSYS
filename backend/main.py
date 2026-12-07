@@ -12,7 +12,7 @@ PROJECT_ROOT = BACKEND_DIR.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from fastapi import FastAPI, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -50,6 +50,8 @@ class GCSController:
         self.clients: Set[WebSocket] = set()
         self._persist_counter = 0
         self._heartbeat_task: Optional[asyncio.Task] = None
+        self._stop_lock = asyncio.Lock()
+        self._simulator_watch_task: Optional[asyncio.Task] = None
 
     async def start_heartbeat(self) -> None:
         if self._heartbeat_task is None:
@@ -98,18 +100,60 @@ class GCSController:
             }
         )
 
+    async def _watch_simulator_completion(self, receiver: DeTerrASimulator) -> None:
+        """Finalize the run automatically when the simulator finishes its mission."""
+        task = getattr(receiver, "_task", None)
+        if task is None:
+            return
+        try:
+            await task
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:
+            print(f"[BIHONGO] Simulator task ended with an error: {exc}")
+        # Manual STOP clears self.receiver before cancelling the simulator task,
+        # so this only finalizes after natural completion.
+        if self.receiver is receiver:
+            print("[BIHONGO] Simulator completed; finalizing telemetry files and Excel export.")
+            await self.stop_source()
+
     async def stop_source(self) -> None:
-        if self.receiver is not None:
-            await self.receiver.stop()
+        async with self._stop_lock:
+            session_id = self.engine.session_id
+            source_type = self.engine.source_type
+            receiver = self.receiver
+            # Clear first to prevent the completion watcher racing manual STOP.
             self.receiver = None
-        if self.engine.session_id and self.engine.source_type != "REPLAY":
-            self.storage.save_metadata(self.engine.get_summary())
-        self.storage.close_active()
-        self.engine.source_connected = False
-        self.engine.source_type = "IDLE"
-        self.engine.source_label = "Disconnected"
-        self.engine.rf_config.locked_for_mission = False
-        await self.broadcast({"type": "summary", "summary": self.engine.get_summary().model_dump()})
+            if receiver is not None:
+                await receiver.stop()
+
+            self.engine.source_connected = False
+            self.engine.rf_config.locked_for_mission = False
+            final_summary = None
+            if session_id and source_type != "REPLAY":
+                final_summary = self.engine.get_summary()
+                self.storage.save_metadata(final_summary)
+            self.storage.close_active()
+
+            # Generate the workbook after closing CSV/JSONL so every received
+            # packet is included. This runs for manual STOP, auto-finished SIM,
+            # mission reset, and normal backend shutdown.
+            if session_id and source_type != "REPLAY" and final_summary is not None:
+                try:
+                    path = await asyncio.to_thread(
+                        self.storage.write_session_xlsx,
+                        session_id,
+                        final_summary.model_dump(),
+                    )
+                    if path is None or not path.is_file() or path.stat().st_size == 0:
+                        raise RuntimeError("Excel finalizer did not create telemetry.xlsx")
+                    print(f"[BIHONGO] Excel export saved: {path}")
+                except Exception as exc:
+                    print(f"[BIHONGO] Could not finalize {session_id} Excel workbook: {exc}")
+
+            self.engine.source_type = "IDLE"
+            self.engine.source_label = "Disconnected"
+            await self.broadcast({"type": "summary", "summary": self.engine.get_summary().model_dump()})
 
     async def start_receiver(self, receiver: BaseReceiver, session_tag: str, create_log: bool = True) -> None:
         await self.stop_source()
@@ -129,6 +173,16 @@ class GCSController:
         self.receiver = receiver
         if create_log:
             self.storage.save_metadata(self.engine.get_summary())
+        if isinstance(receiver, DeTerrASimulator):
+            self._simulator_watch_task = asyncio.create_task(
+                self._watch_simulator_completion(receiver),
+                name=f"bihongo-simulator-finalizer-{session_id}",
+            )
+        if isinstance(receiver, DeTerrASimulator):
+            self._simulator_watch_task = asyncio.create_task(
+                self._watch_simulator_completion(receiver),
+                name=f"bihongo-simulator-finalizer-{session_id}",
+            )
         await self.broadcast(
             {
                 "type": "reset",
@@ -141,7 +195,7 @@ controller = GCSController()
 
 app = FastAPI(
     title="Team Bihongo — DeTerrA 2027 Ground Control Station API",
-    version="1.0.0",
+    version="13.0.0",
     description="Strictly RX-Only (RS-08) Ground Station Server for CanSat World Contest 2027 (PEU-UNAM).",
 )
 
@@ -211,6 +265,15 @@ async def get_summary() -> dict:
 async def get_frames(limit: int = 1200) -> dict:
     limit = max(1, min(15000, limit))
     return {"frames": [f.model_dump() for f in controller.engine.frames[-limit:]]}
+
+
+@app.get("/api/frames/all")
+async def get_all_active_session_frames() -> dict:
+    """Read every flushed frame for the active session, beyond the RAM window."""
+    session_id = controller.engine.session_id
+    if not session_id or controller.engine.source_type == "REPLAY":
+        return {"frames": [f.model_dump() for f in controller.engine.frames]}
+    return {"frames": controller.storage.load_session_frames(session_id)}
 
 
 @app.get("/api/ports")
@@ -391,6 +454,52 @@ async def list_sessions() -> dict:
     return {"sessions": controller.storage.list_sessions()}
 
 
+@app.post("/api/sessions/{session_id}/video/start")
+async def start_session_video_recording(session_id: str) -> dict:
+    if session_id != controller.engine.session_id or not controller.engine.source_connected:
+        raise HTTPException(status_code=409, detail="Video recording requires the active telemetry session.")
+    if controller.engine.source_type == "REPLAY":
+        raise HTTPException(status_code=409, detail="Video auto-recording is disabled during replay.")
+    if controller.storage.get_video_path(session_id) is not None:
+        raise HTTPException(status_code=409, detail="This session already has a video file. One video recording is kept per session.")
+    path = controller.storage.start_video_recording(session_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Session folder not found.")
+    return {"ok": True, "session_id": session_id, "filename": path.name}
+
+
+@app.post("/api/sessions/{session_id}/video/chunk")
+async def append_session_video_chunk(session_id: str, request: Request) -> dict:
+    # Accept already-started session uploads even if a new telemetry session has begun;
+    # this lets a final browser chunk finish flushing after a rapid reconnect.
+    chunk = await request.body()
+    if len(chunk) > 8 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Video chunk exceeds the 8 MB upload limit.")
+    if not chunk:
+        return {"ok": True, "bytes_written": 0}
+    if not controller.storage.append_video_chunk(session_id, chunk):
+        raise HTTPException(status_code=404, detail="Video file was not initialized for this session.")
+    return {"ok": True, "bytes_written": len(chunk)}
+
+
+@app.post("/api/sessions/{session_id}/video/finish")
+async def finish_session_video_recording(session_id: str) -> dict:
+    path = controller.storage.get_video_path(session_id)
+    return {"ok": True, "has_video": path is not None}
+
+
+@app.get("/api/sessions/{session_id}/video")
+async def export_session_video(session_id: str):
+    path = controller.storage.get_video_path(session_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="No recorded video exists for this session.")
+    return FileResponse(
+        str(path),
+        media_type="video/webm",
+        filename=f"TEAMBIHONGO-MC2027-VIDEO-{session_id}.webm",
+    )
+
+
 @app.post("/api/sessions/import")
 async def import_session_file(file: UploadFile) -> dict:
     content = (await file.read()).decode("utf-8", errors="ignore")
@@ -465,6 +574,56 @@ async def export_session_csv(session_id: str):
         media_type="text/csv",
         headers={
             "Content-Disposition": f'attachment; filename="TEAMBIHONGO-MC2027-TELEMETRY-{session_id}.csv"'
+        },
+    )
+
+
+@app.get("/api/export/{session_id}/xlsx")
+async def export_session_xlsx(session_id: str):
+    if session_id == "current":
+        session_id = controller.engine.session_id or ""
+        if controller.engine.source_connected:
+            metadata = controller.engine.get_summary().model_dump()
+        else:
+            metadata = controller.storage.load_session_metadata(session_id) or controller.engine.get_summary().model_dump()
+    else:
+        metadata = controller.storage.load_session_metadata(session_id) or {}
+
+    if controller.storage.get_session_dir(session_id) is None:
+        raise HTTPException(status_code=404, detail="Saved telemetry session not found.")
+    try:
+        workbook_bytes = await asyncio.to_thread(
+            controller.storage.build_session_xlsx,
+            session_id,
+            metadata,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Could not prepare Excel workbook: {exc}")
+
+    return Response(
+        content=workbook_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="TEAMBIHONGO-MC2027-TELEMETRY-{session_id}.xlsx"'
+        },
+    )
+
+
+@app.get("/api/export/{session_id}/raw-log")
+async def export_session_raw_log(session_id: str):
+    if session_id == "current":
+        session_id = controller.engine.session_id or ""
+    if controller.storage.get_session_dir(session_id) is None:
+        raise HTTPException(status_code=404, detail="Saved telemetry session not found.")
+    try:
+        raw_text = await asyncio.to_thread(controller.storage.build_raw_log_text, session_id)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Could not prepare raw log: {exc}")
+    return Response(
+        content=raw_text.encode("utf-8"),
+        media_type="text/plain; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="TEAMBIHONGO-MC2027-RAWLOG-{session_id}.txt"'
         },
     )
 

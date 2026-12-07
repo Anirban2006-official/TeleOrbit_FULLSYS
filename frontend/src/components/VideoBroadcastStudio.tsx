@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Circle, Download, ExternalLink, RefreshCw } from 'lucide-react';
+import { Circle, ExternalLink, RefreshCw } from 'lucide-react';
 import type { MissionSummary, TelemetryFrame } from '../types/telemetry';
 
 interface VideoBroadcastStudioProps {
@@ -26,15 +26,20 @@ export const VideoBroadcastStudio: React.FC<VideoBroadcastStudioProps> = ({
   fullscreenBroadcast = false,
   onToggleVideoFlags,
 }) => {
-  const [sourceMode, setSourceMode] = useState<VideoSourceMode>('simulated');
+  const [sourceMode, setSourceMode] = useState<VideoSourceMode>(() => {
+    const value = new URLSearchParams(window.location.search).get('source');
+    if (value === 'usb_fpv' || value === 'network_url' || value === 'simulated') return value;
+    return summary.source_type === 'SIMULATOR' ? 'simulated' : 'usb_fpv';
+  });
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
-  const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
-  const [streamUrl, setStreamUrl] = useState<string>('http://192.168.4.1:81/stream');
-  const [urlActive, setUrlActive] = useState<boolean>(false);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>(() => new URLSearchParams(window.location.search).get('device') || '');
+  const [streamUrl, setStreamUrl] = useState<string>(() => new URLSearchParams(window.location.search).get('url') || 'http://192.168.4.1:81/stream');
+  const [urlActive, setUrlActive] = useState<boolean>(() => new URLSearchParams(window.location.search).get('active') === '1');
+  const [networkStreamKind, setNetworkStreamKind] = useState<'mjpeg' | 'video'>(() => new URLSearchParams(window.location.search).get('kind') === 'video' ? 'video' : 'mjpeg');
+  const [cameraReady, setCameraReady] = useState<boolean>(() => new URLSearchParams(window.location.search).get('source') === 'simulated');
   const [showHud, setShowHud] = useState<boolean>(true);
   const [camError, setCamError] = useState<string | null>(null);
   const [recording, setRecording] = useState<boolean>(false);
-  const [recordedBlobUrl, setRecordedBlobUrl] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
@@ -42,19 +47,22 @@ export const VideoBroadcastStudio: React.FC<VideoBroadcastStudioProps> = ({
   const logoImgRef = useRef<HTMLImageElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
+  const uploadQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const videoCaptureStartedSessionRef = useRef<string | null>(null);
 
   const summaryRef = useRef(summary);
   const latestRef = useRef(latest);
   const showHudRef = useRef(showHud);
   const sourceModeRef = useRef(sourceMode);
   const urlActiveRef = useRef(urlActive);
+  const networkStreamKindRef = useRef(networkStreamKind);
 
   summaryRef.current = summary;
   latestRef.current = latest;
   showHudRef.current = showHud;
   sourceModeRef.current = sourceMode;
   urlActiveRef.current = urlActive;
+  networkStreamKindRef.current = networkStreamKind;
 
   useEffect(() => {
     const img = new Image();
@@ -86,6 +94,7 @@ export const VideoBroadcastStudio: React.FC<VideoBroadcastStudioProps> = ({
 
   const startUsbCamera = async (devId?: string) => {
     setCamError(null);
+    setCameraReady(false);
     stopCamera();
     if (!navigator.mediaDevices?.getUserMedia) {
       setCamError('Camera capture API unavailable in this browser context.');
@@ -105,6 +114,7 @@ export const VideoBroadcastStudio: React.FC<VideoBroadcastStudioProps> = ({
         await videoElRef.current.play();
       }
       await refreshDevices();
+      setCameraReady(true);
       onToggleVideoFlags?.({ video_received: true });
     } catch (err: unknown) {
       setCamError(err instanceof Error ? err.message : 'Unable to open USB FPV / capture device.');
@@ -112,8 +122,12 @@ export const VideoBroadcastStudio: React.FC<VideoBroadcastStudioProps> = ({
   };
 
   useEffect(() => {
-    if (sourceMode === 'usb_fpv') void startUsbCamera(selectedDeviceId || undefined);
-    else stopCamera();
+    if (sourceMode === 'usb_fpv') {
+      void startUsbCamera(selectedDeviceId || undefined);
+    } else {
+      setCameraReady(sourceMode === 'simulated');
+      stopCamera();
+    }
     return () => stopCamera();
   }, [sourceMode, selectedDeviceId]);
 
@@ -143,6 +157,15 @@ export const VideoBroadcastStudio: React.FC<VideoBroadcastStudioProps> = ({
           } else if (
             mode === 'network_url' &&
             urlActiveRef.current &&
+            networkStreamKindRef.current === 'video' &&
+            videoElRef.current &&
+            videoElRef.current.readyState >= 2
+          ) {
+            ctx.drawImage(videoElRef.current, 0, 0, W, H);
+          } else if (
+            mode === 'network_url' &&
+            urlActiveRef.current &&
+            networkStreamKindRef.current === 'mjpeg' &&
             imgElRef.current &&
             imgElRef.current.complete &&
             imgElRef.current.naturalWidth > 0
@@ -175,40 +198,94 @@ export const VideoBroadcastStudio: React.FC<VideoBroadcastStudioProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, []);
 
-  const toggleRecording = () => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    if (recording && recorderRef.current) {
-      recorderRef.current.stop();
-      setRecording(false);
+  // Save the Broadcast Studio canvas continuously into the active telemetry session.
+  // Chunks are sent as they are produced, rather than being held in browser memory.
+  useEffect(() => {
+    const sessionId = summary.session_id;
+    const sourceReady = (sourceMode === 'simulated' && summary.source_type === 'SIMULATOR')
+      || (sourceMode === 'usb_fpv' && cameraReady)
+      || (sourceMode === 'network_url' && urlActive && cameraReady);
+
+    if (!summary.source_connected) {
+      const current = recorderRef.current;
+      if (current && current.state !== 'inactive') current.stop();
       return;
     }
-    try {
-      const stream = canvas.captureStream(30);
-      const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
-        ? 'video/webm;codecs=vp9'
-        : 'video/webm';
-      const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 3_500_000 });
-      chunksRef.current = [];
-      rec.ondataavailable = (e) => {
-        if (e.data.size > 0) chunksRef.current.push(e.data);
-      };
-      rec.onstop = () => {
-        const blob = new Blob(chunksRef.current, { type: 'video/webm' });
-        setRecordedBlobUrl(URL.createObjectURL(blob));
-      };
-      rec.start(500);
-      recorderRef.current = rec;
-      setRecording(true);
-      onToggleVideoFlags?.({ video_received: true });
-    } catch {
-      setCamError('MediaRecorder not supported in this browser.');
-    }
-  };
+    if (fullscreenBroadcast || !sessionId || !sourceReady || videoCaptureStartedSessionRef.current === sessionId) return;
+
+    let cancelled = false;
+    const beginCapture = async () => {
+      try {
+        const startResponse = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/video/start`, { method: 'POST' });
+        if (!startResponse.ok) {
+          const payload = await startResponse.json().catch(() => ({}));
+          throw new Error(payload.detail || `Could not start automatic video saving (${startResponse.status}).`);
+        }
+        if (cancelled) return;
+        const canvas = canvasRef.current;
+        if (!canvas) throw new Error('Video canvas is not ready.');
+        const stream = canvas.captureStream(30);
+        const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+          ? 'video/webm;codecs=vp9'
+          : 'video/webm';
+        const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 1_500_000 });
+        uploadQueueRef.current = Promise.resolve();
+        rec.ondataavailable = (event) => {
+          if (!event.data.size) return;
+          uploadQueueRef.current = uploadQueueRef.current.then(async () => {
+            const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/video/chunk`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'video/webm' },
+              body: event.data,
+            });
+            if (!response.ok) throw new Error(`Video chunk save failed (${response.status}).`);
+          }).catch((error: unknown) => {
+            setCamError(error instanceof Error ? error.message : 'A video chunk could not be saved.');
+          });
+        };
+        rec.onstop = () => {
+          setRecording(false);
+          void uploadQueueRef.current.then(() => fetch(`/api/sessions/${encodeURIComponent(sessionId)}/video/finish`, { method: 'POST' }))
+            .catch((error: unknown) => setCamError(error instanceof Error ? error.message : 'Video finalization failed.'));
+          if (recorderRef.current === rec) recorderRef.current = null;
+        };
+        recorderRef.current = rec;
+        videoCaptureStartedSessionRef.current = sessionId;
+        rec.start(1000);
+        setRecording(true);
+        setCamError(null);
+      } catch (error) {
+        setCamError(error instanceof Error ? error.message : 'Automatic video saving could not start.');
+      }
+    };
+    void beginCapture();
+    return () => { cancelled = true; };
+  }, [summary.session_id, summary.source_connected, summary.source_type, sourceMode, cameraReady, urlActive, fullscreenBroadcast]);
+
+  useEffect(() => {
+    const stopOnPageHide = () => {
+      const current = recorderRef.current;
+      if (current && current.state !== 'inactive') current.stop();
+    };
+    window.addEventListener('pagehide', stopOnPageHide);
+    return () => {
+      window.removeEventListener('pagehide', stopOnPageHide);
+      stopOnPageHide();
+      stopCamera();
+    };
+  }, []);
+
 
   const openCleanBroadcastPopup = () => {
+    const url = new URL(window.location.origin + '/');
+    url.searchParams.set('mode', 'broadcast');
+    url.searchParams.set('source', sourceMode);
+    url.searchParams.set('url', streamUrl);
+    url.searchParams.set('device', selectedDeviceId);
+    url.searchParams.set('active', urlActive ? '1' : '0');
+    url.searchParams.set('kind', networkStreamKind);
     window.open(
-      `${window.location.origin}/?mode=broadcast`,
+      url.toString(),
       'TeamBihongoBroadcastHUD',
       'width=1280,height=720,menubar=no,toolbar=no,location=no,status=no',
     );
@@ -217,7 +294,18 @@ export const VideoBroadcastStudio: React.FC<VideoBroadcastStudioProps> = ({
   if (fullscreenBroadcast) {
     return (
       <div className="broadcast-fullscreen">
-        <video ref={videoElRef} muted playsInline style={{ display: 'none' }} />
+        <video
+          ref={videoElRef}
+          src={sourceMode === 'network_url' && urlActive && networkStreamKind === 'video' ? streamUrl : undefined}
+          crossOrigin="anonymous"
+          muted
+          playsInline
+          autoPlay
+          loop
+          onCanPlay={() => setCameraReady(true)}
+          onError={() => setCamError('The configured video URL could not be loaded by the browser.')}
+          style={{ display: 'none' }}
+        />
         <canvas ref={canvasRef} style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
       </div>
     );
@@ -235,13 +323,9 @@ export const VideoBroadcastStudio: React.FC<VideoBroadcastStudioProps> = ({
           <button className="btn btn-xs" onClick={() => setShowHud((h) => !h)}>
             HUD {showHud ? 'ON' : 'OFF'}
           </button>
-          <button
-            className={`btn btn-xs ${recording ? 'btn-danger' : ''}`}
-            onClick={toggleRecording}
-            title="Record video with telemetry overlay (.webm)"
-          >
-            <Circle size={8} fill={recording ? '#ef4444' : 'none'} /> {recording ? 'STOP' : 'REC'}
-          </button>
+          <span className={`tag ${recording ? 'tag-ok' : ''}`} title="Video is automatically saved to the active telemetry session folder">
+            <Circle size={8} fill={recording ? '#ef4444' : 'none'} /> {recording ? 'AUTO-SAVING' : 'AUTO-SAVE STANDBY'}
+          </span>
           <button
             className="btn btn-xs btn-accent"
             onClick={openCleanBroadcastPopup}
@@ -253,9 +337,20 @@ export const VideoBroadcastStudio: React.FC<VideoBroadcastStudioProps> = ({
       </div>
 
       <div className="panel-body" style={{ padding: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <video ref={videoElRef} muted playsInline style={{ display: 'none' }} />
-        {sourceMode === 'network_url' && urlActive && (
-          <img ref={imgElRef} src={streamUrl} crossOrigin="anonymous" alt="Stream" style={{ display: 'none' }} />
+        <video
+          ref={videoElRef}
+          src={sourceMode === 'network_url' && urlActive && networkStreamKind === 'video' ? streamUrl : undefined}
+          crossOrigin="anonymous"
+          muted
+          playsInline
+          autoPlay
+          loop
+          onCanPlay={() => setCameraReady(true)}
+          onError={() => setCamError('The configured video URL could not be loaded by the browser.')}
+          style={{ display: 'none' }}
+        />
+        {sourceMode === 'network_url' && urlActive && networkStreamKind === 'mjpeg' && (
+          <img ref={imgElRef} src={streamUrl} crossOrigin="anonymous" alt="Stream" onLoad={() => setCameraReady(true)} onError={() => setCamError('The configured MJPEG URL could not be loaded by the browser.')} style={{ display: 'none' }} />
         )}
 
         <div
@@ -292,11 +387,6 @@ export const VideoBroadcastStudio: React.FC<VideoBroadcastStudioProps> = ({
             </button>
           </div>
 
-          {recordedBlobUrl && (
-            <a href={recordedBlobUrl} download="TEAMBIHONGO-MC2027-LIVE-VIDEO.webm" className="btn btn-xs btn-ok">
-              <Download size={10} /> SAVE WEBM
-            </a>
-          )}
         </div>
 
         {sourceMode === 'usb_fpv' && (
@@ -320,7 +410,11 @@ export const VideoBroadcastStudio: React.FC<VideoBroadcastStudioProps> = ({
         )}
 
         {sourceMode === 'network_url' && (
-          <div style={{ display: 'flex', gap: 6 }}>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <select className="select" value={networkStreamKind} onChange={(e) => { setCameraReady(false); setNetworkStreamKind(e.target.value as 'mjpeg' | 'video'); }}>
+              <option value="mjpeg">MJPEG</option>
+              <option value="video">MP4 / WebM</option>
+            </select>
             <input
               className="input mono"
               value={streamUrl}
@@ -332,6 +426,7 @@ export const VideoBroadcastStudio: React.FC<VideoBroadcastStudioProps> = ({
               onClick={() => {
                 const next = !urlActive;
                 setUrlActive(next);
+                setCameraReady(false);
                 if (next) onToggleVideoFlags?.({ video_received: true });
               }}
             >

@@ -30,6 +30,7 @@ async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
 export const gcsApi = {
   getSummary: () => apiFetch<MissionSummary>('/api/summary'),
   getFrames: (limit = 1500) => apiFetch<{ frames: TelemetryFrame[] }>(`/api/frames?limit=${limit}`),
+  getAllFrames: () => apiFetch<{ frames: TelemetryFrame[] }>('/api/frames/all'),
   getPorts: () => apiFetch<{ ports: SerialPortInfo[] }>('/api/ports'),
   getSessions: () => apiFetch<{ sessions: SavedSessionInfo[] }>('/api/sessions'),
 
